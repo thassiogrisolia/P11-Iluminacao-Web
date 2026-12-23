@@ -25,17 +25,18 @@ async function readToken(){const v=await op('readonly',s=>s.get(slot));if(!v)ret
 async function forget(){await op('readwrite',s=>s.delete(slot));$('forget').hidden=true;}
 function setBusy(v){busy=v;$('open').disabled=v;$('key').disabled=v;$('remember').disabled=v;$('forget').disabled=v;}
 function resetFrame(){clearTimeout(handshake);awaiting=false;credential='';frame.srcdoc='';}
-function authError(status){const e=Error('Acesso negado ou painel indisponível (HTTP '+status+').');e.status=status;return e;}
+function authError(status,resource){const messages={401:'Token inválido, expirado ou revogado. Gere uma nova autorização.',403:'Acesso não autorizado ou limite temporário do GitHub. Confira as permissões e tente novamente.',404:'GitHub não disponibilizou '+resource+'. Confira se o token tem acesso ao repositório privado P11-Iluminacao-Dados e permissão Contents.'};const e=Error((messages[status]||'GitHub temporariamente indisponível.')+' (HTTP '+status+').');e.status=status;return e;}
+async function fetchResource(url,headers,resource){for(let attempt=0;attempt<3;attempt++){let response;try{response=await fetch(url,{headers,cache:'no-store',signal:AbortSignal.timeout(20000)});}catch(e){if(attempt===2)throw Error('Falha de conexão com GitHub. Tente novamente.');}if(response){if(response.ok)return response;if(![429,500,502,503,504].includes(response.status)||attempt===2)throw authError(response.status,resource);}await new Promise(resolve=>setTimeout(resolve,1000*2**attempt));}}
 async function access(t,remember,automatic=false){
  if(busy||!t)return;setBusy(true);$('status').textContent=automatic?'Restaurando autorização deste navegador…':'Verificando acesso ao repositório privado…';
  try{
   const headers={Authorization:'Bearer '+t,Accept:'application/vnd.github.raw+json','X-GitHub-Api-Version':'2022-11-28'};
-  const r=await fetch(endpoint,{headers,cache:'no-store'});if(!r.ok)throw authError(r.status);
+  const r=await fetchResource(endpoint,headers,'o painel privado');
   const html=await r.text();if(!html.startsWith('<!doctype html>')||!html.includes('p11-ready'))throw Error('Versão do painel incompatível.');
-  const dr=await fetch(dataEndpoint,{headers,cache:'no-store'});if(!dr.ok)throw authError(dr.status);const d=await dr.json();if(d.schemaVersion!==1||d.site!=='P11')throw Error('Registros remotos incompatíveis.');
+  const dr=await fetchResource(dataEndpoint,headers,'os registros privados');const d=await dr.json();if(d.schemaVersion!==1||d.site!=='P11')throw Error('Registros remotos incompatíveis.');
   credential=t;rememberWanted=remember;wasRemembered=automatic;awaiting=true;$('key').value='';frame.srcdoc=html;
   handshake=setTimeout(()=>{if(awaiting){resetFrame();$('status').textContent='Não foi possível iniciar o painel. Tente novamente.';setBusy(false);}},15000);
- }catch(e){resetFrame();$('key').value='';if(automatic&&(e.status===401||e.status===403||e.status===404)){try{await forget();}catch{}$('remember').checked=false;}$('status').textContent=(automatic?'Não foi possível restaurar a autorização. ':'')+e.message;setBusy(false);}
+ }catch(e){resetFrame();$('key').value='';if(automatic&&e.status===401){try{await forget();}catch{}$('remember').checked=false;}$('status').textContent=(automatic?'Não foi possível restaurar a autorização. ':'')+e.message;setBusy(false);if(automatic&&e.status!==401){$('open').onclick=null;const retry=document.createElement('button');retry.type='button';retry.textContent='Tentar autorização salva novamente';retry.id='retrySaved';$('retrySaved')?.remove();$('loginForm').append(retry);retry.onclick=async()=>{retry.remove();try{const saved=await readToken();if(saved)await access(saved,true,true);else $('status').textContent='Informe seu token novamente.';}catch{$('status').textContent='Autorização local indisponível.';}};}}
 }
 window.addEventListener('message',async e=>{
  if(!awaiting||e.source!==frame.contentWindow||e.origin!=='null'||e.data?.type!=='p11-ready')return;
@@ -48,8 +49,8 @@ window.addEventListener('message',async e=>{
  sessionLabel.title=remembered?'Autorização lembrada neste navegador. Registros no GitHub privado.':rememberWanted?'Não foi possível lembrar autorização.':'Token somente na memória da sessão.';
  $('login').hidden=true;$('session').classList.add('on');setBusy(false);
 });
-$('loginForm').addEventListener('submit',e=>{e.preventDefault();access($('key').value.trim(),$('remember').checked);});
-$('forget').onclick=async()=>{try{await forget();$('remember').checked=false;$('key').value='';$('status').textContent='Autorização removida deste navegador.';}catch(e){$('status').textContent='Não foi possível remover a autorização. Limpe os dados do site.';}};
+$('loginForm').addEventListener('submit',e=>{e.preventDefault();$('retrySaved')?.remove();access($('key').value.trim(),$('remember').checked);});
+$('forget').onclick=async()=>{try{await forget();$('retrySaved')?.remove();$('remember').checked=false;$('key').value='';$('status').textContent='Autorização removida deste navegador.';}catch(e){$('status').textContent='Não foi possível remover a autorização. Limpe os dados do site.';}};
 $('logout').onclick=async()=>{$('logout').disabled=true;resetFrame();$('session').classList.remove('on');$('login').hidden=false;try{await forget();$('remember').checked=false;$('key').value='';$('status').textContent='Sessão encerrada e autorização removida.';}catch{$('status').textContent='Sessão encerrada, mas não foi possível remover a autorização local. Limpe os dados do site antes de sair do dispositivo.';$('forget').hidden=false;}$('logout').disabled=false;};
 (async()=>{try{const t=await readToken();if(t){$('remember').checked=true;$('forget').hidden=false;await access(t,true,true);}}catch{$('status').textContent='Autorização local indisponível; use o token normalmente.';}})();
 })();
